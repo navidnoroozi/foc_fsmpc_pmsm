@@ -4,7 +4,17 @@ from plotly.subplots import make_subplots
 import matplotlib.pyplot as plt
 
 # Plotting currents and switching signals
-def plot_simulation_results(t_sim, i_a_traj, i_b_traj, i_c_traj, i_ref_a_traj, i_ref_b_traj, i_ref_c_traj, v_a_traj, v_b_traj, v_c_traj, s_a, s_b, s_c, omega_ref,omega_m_traj, T_e_traj, i_d_traj, i_q_traj, i_q_cmd_traj, cost_func_val, show_plots=True):
+def plot_simulation_results(t_sim,
+        i_a_traj, i_b_traj, i_c_traj,
+        i_ref_a_traj, i_ref_b_traj, i_ref_c_traj,
+        v_a_traj, v_b_traj, v_c_traj,
+        s_a, s_b, s_c,
+        omega_ref_traj,
+        omega_m_traj,
+        T_e_traj,
+        i_d_traj, i_q_traj, i_q_cmd_traj,
+        cost_func_val,
+        show_plots=True):
         fig_iabc = make_subplots(rows=2, cols=1, shared_xaxes=True,
                             subplot_titles=("Phase Currents", "Current References"))
         fig_iabc.add_trace(go.Scatter(x=t_sim, y=i_a_traj, mode='lines', name='i_a'), row=1, col=1)
@@ -36,7 +46,7 @@ def plot_simulation_results(t_sim, i_a_traj, i_b_traj, i_c_traj, i_ref_a_traj, i
 
         fig_speed = go.Figure()
         fig_speed.add_trace(go.Scatter(x=t_sim, y=omega_m_traj, mode='lines', name='Mechanical Speed (rad/s)'))
-        fig_speed.add_trace(go.Scatter(x=t_sim, y=[omega_ref]*len(t_sim), mode='lines', name='Reference Speed (rad/s)', line=dict(dash='dash')))
+        fig_speed.add_trace(go.Scatter(x=t_sim, y=omega_ref_traj, mode='lines', name='Reference Speed (rad/s)', line=dict(dash='dash')))
         fig_speed.update_layout(title="Mechanical Speed over Time", xaxis_title="Time (s)", yaxis_title="Omega_m (rad/s)")
         if show_plots:
             fig_speed.show()

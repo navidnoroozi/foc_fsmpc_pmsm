@@ -12,12 +12,12 @@ def step_metrics(t, y, y_ref):
         Time vector (s)
     y : np.ndarray
         System response (V)
-    y_ref : float
+    y_ref : np.ndarray
         Reference value (V)
     Returns:
     -------
     dict : Step response metrics
-    raise_time : float
+    rise_time : float
         Time to reach 90% of steady-state value (s)
     overshoot : float
         Percent overshoot (%)
@@ -26,16 +26,21 @@ def step_metrics(t, y, y_ref):
     steady_state_error : float
         Difference between steady-state value and reference (V)
     """
-    y_ss = np.mean(y[-int(0.1*len(y)):])
+    N_ss = min(20, len(y))  # Use last 20 samples or fewer if signal is short
+    y_ss = np.mean(y[-N_ss:])
     tr_idx = np.where(y >= 0.9*y_ss)[0]
-    tr = t[tr_idx[0]] if len(tr_idx)>0 else np.nan
-    overshoot = (np.max(y)-y_ss)/y_ss*100
-    err = np.abs(y_ref - y_ss)
+    # Rise time: time to reach 90% of steady-state value
+    tr = t[tr_idx[0]] - t[0] if tr_idx.size > 0 else np.nan
+    if y_ss == 0:
+        overshoot = np.nan
+    else:
+        overshoot = (np.max(y)-y_ss)/y_ss*100
+    steady_state_error = np.abs(y_ref - y_ss)
     # ±2% settling
     within = np.abs(y - y_ss) <= 0.02*y_ss
     ts = t[np.where(within)[0][-1]]-t[0] if np.any(within) else np.nan
     return dict(rise_time=tr, overshoot=overshoot,
-                settling_time=ts, steady_state_error=err)
+                settling_time=ts, steady_state_error=steady_state_error)
 
 # ---------- TORQUE RIPPLE ----------
 def torque_ripple(torque: np.ndarray) -> float:

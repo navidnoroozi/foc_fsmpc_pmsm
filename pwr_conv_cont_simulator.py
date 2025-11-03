@@ -1,13 +1,19 @@
-# === two_level_inverter_fsmpc/pwr_conv_cont_simulator.py ===
-import math
+import sys, math
 import numpy as np
+from pathlib import Path
+sys.path.append(str(Path(__file__).parent/"ev_powertrain"))
+
+# EV blocks
+from vehicle import Vehicle1D
+from driver import DriverPI
+from drive_cycle import sample_udds_short
 
 # Core blocks
 from inverter.inverter_behave import Inverter
 from mpc_contr.mpc_contr_calc import MPCSSolver
 from scenario_executor.scenario_exc import sim_executor
 
-# For PMSM FOC use our new Load:
+# PMSM FOC blocks
 from load.load_dyn_cal import PMSMLoad
 from current_reference.current_ref_gen import CurrentReference
 from speed_ctrl.speed_controller import SpeedController
@@ -21,7 +27,10 @@ import report.performance_report as perf_report
 
 
 L_s = 8.2e-3
-slower_by = 10  # outer loop slower than inner loop
+# --- simulation setup ---
+Ts_e = 30e-6      # electrical sample (inner loop)
+slower_by = 10  # run driver+speed controller every slow*Ts_e (6 ms)
+sim_time = 1e6*Ts_e # 300.0  # seconds (matches sample cycle length)
 def simPowerConvControlSyst(
     # --- voltage requests ---
     V_rms_req=230.0,
@@ -37,23 +46,28 @@ def simPowerConvControlSyst(
     # --- plant params (PMSM defaults; remain configurable) ---
     R_s=0.3, pole_pairs=3,
     L_d=L_s, L_q=L_s,
-    psi_f=0.125, J=4e-3, B=1e-3, T_L=5.0,
+    psi_f=0.125, J=4e-3, B=1e-3, T_L=0.0,
 
     # --- inverter & grid/reference params ---
-    V_dc=None,       # if None, derived from V_rms_req
+    V_dc=400.0,       # if None, derived from V_rms_req
     use_mtpa=False,   # << enable MTPA between speed PI and current refs
-    omega_ref=100.0, # rad/s target (outer loop)
     use_gurobi=False,
     timelimit=0.002,
     mipgap=0.05,
     lambda_switch=0.1,
     threads=1,
-):
+    ):
     """
     Top-level orchestrator that builds the objects and defers the simulation loop
     to scenario_executor.sim_executor. Supports:
       - Three-phase PMSM FOC + FS-MPC
     """
+
+    # --- Vehicle & Drivetrain ---
+    veh = Vehicle1D(m=1700.0, Cr=0.010, rho=1.2, CdA=0.70, Rw=0.31, G=9.0, eta=0.95)
+
+    # --- Drive Cycle ---
+    t_cycle, v_cycle = sample_udds_short()
 
     # --- Inverter DC link ---
     if V_dc is None:
@@ -61,16 +75,6 @@ def simPowerConvControlSyst(
         V_dc = V_rms_req * math.sqrt(2) * 2
 
     inverter = Inverter(V_dc)
-
-    # --- MPC Solver (shared) ---
-    mpc = MPCSSolver(
-        cont_horizon=cont_horizon,
-        lambda_switch=lambda_switch,
-        use_gurobi=use_gurobi,
-        timelimit=timelimit,
-        mipgap=mipgap,
-        threads=threads,
-    )
 
     # --- References & PMSM (optional) ---
     currentReference = CurrentReference(sampling_rate, cont_horizon)
@@ -84,6 +88,16 @@ def simPowerConvControlSyst(
     # Outer loop speed controller + (optional) MTPA
     speed_ctrl = SpeedController(Ts=sampling_rate*slower_by)
     mtpa = MTPA(L_d=L_d, L_q=L_q, psi_f=psi_f, pole_pairs=pole_pairs) if use_mtpa else None
+
+    # --- MPC Solver (shared) ---
+    mpc = MPCSSolver(
+        cont_horizon=cont_horizon,
+        lambda_switch=lambda_switch,
+        use_gurobi=use_gurobi,
+        timelimit=timelimit,
+        mipgap=mipgap,
+        threads=threads,
+    )
 
     # --- initial switching warm-start ---
     s0 = [(True, True, True)] * cont_horizon
@@ -103,11 +117,26 @@ def simPowerConvControlSyst(
         # PMSM/FOC optional blocks:
         speed_controller=speed_ctrl,
         mtpa=mtpa,
-        omega_ref=omega_ref)
+        # drive cycle (optional)
+        t_cycle=t_cycle,
+        v_cycle=v_cycle,
+        idx_cycle=0,
+        # Vehicle dynamics blocks:
+        vehicle=veh)
 
     # Unpack and make plots similar to your earlier style
-    s_traj, (i_a_traj, i_b_traj, i_c_traj), (i_ref_a_traj, i_ref_b_traj, i_ref_c_traj), (v_a_traj, v_b_traj, v_c_traj), t_sim, cost_func_val, omega_m_traj, T_e_traj, (i_d_traj, i_q_traj, i_q_cmd_traj) = results
-    
+    (
+        s_traj,
+        (i_a_traj, i_b_traj, i_c_traj),
+        (i_ref_a_traj, i_ref_b_traj, i_ref_c_traj),
+        (v_a_traj, v_b_traj, v_c_traj),
+        t_sim,
+        cost_func_val,
+        (omega_ref_traj, omega_m_traj),
+        T_e_traj,
+        (i_d_traj, i_q_traj, i_q_cmd_traj)
+    ) = results
+
     # Extract switching signals for each phase
     s_a = [s[0] for s in s_traj]
     s_b = [s[1] for s in s_traj]
@@ -119,7 +148,7 @@ def simPowerConvControlSyst(
         i_ref_a_traj, i_ref_b_traj, i_ref_c_traj,
         v_a_traj, v_b_traj, v_c_traj,
         s_a, s_b, s_c,
-        omega_ref,
+        omega_ref_traj,
         omega_m_traj,
         T_e_traj,
         i_d_traj, i_q_traj, i_q_cmd_traj,
@@ -133,6 +162,7 @@ def simPowerConvControlSyst(
     fs = 1 / sampling_rate
     max_harm = 20    # maximum harmonic order for analysis
     omega_m_traj = np.array(omega_m_traj)
+    omega_ref_traj = np.array(omega_ref_traj)
     torque_traj = np.array(T_e_traj)
     vabc_traj = np.array([v_a_traj, v_b_traj, v_c_traj])
     iabc_traj = np.array([i_a_traj, i_b_traj, i_c_traj])
@@ -141,7 +171,7 @@ def simPowerConvControlSyst(
     # Generate performance report
     report_df, harmonic_data = perf_report.create_performance_report(
     t_sim,
-    omega_ref,
+    omega_ref_traj,
     omega_m_traj,
     torque_traj,
     vabc_traj,

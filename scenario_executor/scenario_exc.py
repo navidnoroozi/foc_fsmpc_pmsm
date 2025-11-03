@@ -18,7 +18,12 @@ def sim_executor(
     # --- FOC/PMSM optional ---
     speed_controller=None,
     mtpa=None,
-    omega_ref=10.0,
+    # drive cycle (optional)
+    t_cycle=None,
+    v_cycle=None,
+    idx_cycle=0,
+    # Vehicle dynamics blocks:
+    vehicle=None,
 ):
     """
     Simulation loop owner. Keeps the legacy API but adds optional PMSM FOC path.
@@ -47,12 +52,17 @@ def sim_executor(
     i_d_traj, i_q_traj = [], []
     i_q_cmd_traj = []
     omega_m_traj = []
+    omega_ref_traj = []
     T_e_traj = []
 
     Ts = sampling_rate
 
     for i in range(steps):
-        if i % slower_by == 0:
+        # driver cycle index
+        if (i % slower_by == 0) and (idx_cycle <= len(t_cycle)-1):
+            v_ref = v_cycle[idx_cycle]
+            # vehicle reference speed control -> motor speed ref
+            omega_ref = vehicle.Rw* v_ref / vehicle.G
             # ---- FOC: Speed PI -> (optional) MTPA -> dq refs -> αβ refs ----
             omega_meas = load.get_omega_m()
             i_q_cmd, _ = speed_controller.compute_iq_ref(omega_ref, omega_meas)
@@ -82,6 +92,7 @@ def sim_executor(
         currentReference.generateThreePhaseRefs = _gen3
 
         # --- solve FS-MPC for the full horizon (3-phase) ---
+        load.T_L = vehicle.forces()[3]*vehicle.Rw/vehicle.G  # load torque
         s_seq, J = mpc.solveMPC(inverter, load, currentReference, current_time,
                                 i_init=(i_a, i_b, i_c), s0=s0)
 
@@ -108,6 +119,7 @@ def sim_executor(
         i_q_cmd_traj.append(float(i_q_cmd))
         # keep for plots: omega_m and theta_e
         # omega_m = load.get_omega_m()
+        omega_ref_traj.append(float(omega_ref))
         omega_m_traj.append(float(omega_m))
         T_e_traj.append(float(T_e))
 
@@ -123,7 +135,11 @@ def sim_executor(
         psa, psb, psc = s_traj[-1]
         s0 = [(bool(psa), bool(psb), bool(psc))] * mpc.cont_horizon
 
+        # Couple motor torque to vehicle
+        vehicle.v_next(float(T_e), Ts)
+
         current_time += Ts
+        idx_cycle += 1
 
     return (
         s_traj,
@@ -132,8 +148,7 @@ def sim_executor(
         (v_a_traj, v_b_traj, v_c_traj),
         t_sim,
         cost_func_val,
-        omega_m_traj,
+        (omega_ref_traj, omega_m_traj),
         T_e_traj,
-        (i_d_traj,
-        i_q_traj, i_q_cmd_traj)
+        (i_d_traj, i_q_traj, i_q_cmd_traj)
     )
